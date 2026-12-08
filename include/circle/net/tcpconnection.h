@@ -73,7 +73,10 @@ public:
 	~CTCPConnection (void);
 
 	/// Set receive window for new connections; call before CSocket::Connect() or Listen().
-	/// \param nSegments Local MSS-sized segments (clamped to 1-44, default 10)
+	/// A window above 65535 bytes is offered with the window scale option (RFC 7323).
+	/// Where the peer does not answer it, the connection receives with 65535 bytes.
+	/// \param nSegments Local MSS-sized segments (clamped to 1 and to the largest scaled
+	///		     window, default 10)
 	static void SetReceiveWindow (unsigned nSegments);
 
 	const char *GetStateName (void) const;
@@ -130,7 +133,9 @@ private:
 			     CNetBuffer *pData = 0);
 
 	void ScanOptions (TTCPHeader *pHeader);
-	
+
+	void NegotiateWindowScale (void);	// after the peer's SYN has been scanned
+
 	u32 CalculateISN (void);
 	
 	void StartTimer (unsigned nTimer, unsigned nHZ);
@@ -189,6 +194,12 @@ private:
 	u32 m_nRCV_BUFF;	// receive buffer size, the largest receive window
 	//u16 m_nRCV_UP;	// receive urgent pointer
 	u32 m_nIRS;		// initial receive sequence number
+
+	// Window Scale Variables (RFC 7323)
+	u8 m_nRCV_SHIFT;		// shift count offered for the receive window, 0 for no offer
+	u8 m_nSND_SHIFT;		// shift count of the peer's SYN
+	boolean m_bPeerWindowScale;	// the peer's SYN carried the window scale option
+	boolean m_bWindowScale;		// both SYNs carried it, the windows are scaled
 
 	// Other Variables
 	u16 m_nSND_MSS;		// send maximum segment size

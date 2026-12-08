@@ -52,6 +52,7 @@
 #define TCP_CONFIG_RX_THRESHOLD		0x10000	// kicks RX, if this number of bytes is queued
 
 #define TCP_MAX_WINDOW			((u16) -1)	// without Window extension option
+#define TCP_MAX_WINDOW_SHIFT		14		// RFC 7323 section 2.3
 #define TCP_QUIET_TIME			30	// seconds after crash before another connection starts
 
 #define HZ_TIMEWAIT			(60 * HZ)
@@ -134,10 +135,23 @@ u32 CTCPConnection::s_nReceiveWindow = TCP_CONFIG_WINDOW;
 
 void CTCPConnection::SetReceiveWindow (unsigned nSegments)
 {
-	// Without window scaling, the advertised window must fit in the 16-bit TCP field.
-	const unsigned nMaxSegments = 0xFFFF / TCP_CONFIG_MSS;
+	// A window above the 16-bit TCP field is advertised with window scaling.
+	const unsigned nMaxSegments = ((u32) TCP_MAX_WINDOW << TCP_MAX_WINDOW_SHIFT) / TCP_CONFIG_MSS;
 	nSegments = min (max (nSegments, 1U), nMaxSegments);
 	s_nReceiveWindow = nSegments * TCP_CONFIG_MSS;
+}
+
+// the smallest shift count, with which the window fits in the 16-bit TCP field
+static u8 WindowShift (u32 nWindow)
+{
+	u8 nShift = 0;
+	while (   (nWindow >> nShift) > TCP_MAX_WINDOW
+	       && nShift < TCP_MAX_WINDOW_SHIFT)
+	{
+		nShift++;
+	}
+
+	return nShift;
 }
 
 const char *CTCPConnection::s_pStateName[] =	// must match TTCPState
@@ -185,6 +199,10 @@ CTCPConnection::CTCPConnection (CNetConfig	*pNetConfig,
 	m_nRCV_WND (s_nReceiveWindow),
 	m_nRCV_BUFF (s_nReceiveWindow),
 	m_nIRS (0),
+	m_nRCV_SHIFT (WindowShift (s_nReceiveWindow)),
+	m_nSND_SHIFT (0),
+	m_bPeerWindowScale (FALSE),
+	m_bWindowScale (FALSE),
 	m_nSND_MSS (536),	// RFC 1122 section 4.2.2.6
 	m_nIW (4 * m_nSND_MSS),
 	m_nCWND (m_nIW),
@@ -245,6 +263,10 @@ CTCPConnection::CTCPConnection (CNetConfig	*pNetConfig,
 	m_nRCV_WND (s_nReceiveWindow),
 	m_nRCV_BUFF (s_nReceiveWindow),
 	m_nIRS (0),
+	m_nRCV_SHIFT (WindowShift (s_nReceiveWindow)),
+	m_nSND_SHIFT (0),
+	m_bPeerWindowScale (FALSE),
+	m_bWindowScale (FALSE),
 	m_nSND_MSS (536),	// RFC 1122 section 4.2.2.6
 	m_nIW (4 * m_nSND_MSS),
 	m_nCWND (m_nIW),
@@ -925,6 +947,14 @@ int CTCPConnection::PacketReceived (CNetBuffer	*pPacket,
 
 	ScanOptions (pHeader);
 
+	// RFC 7323 section 2.3: the window of a segment other than a SYN is scaled
+	if (   !(nFlags & TCP_FLAG_SYN)
+	    && m_bWindowScale)
+	{
+		// sending keeps to the unscaled window, for which the RTO calculator is sized
+		nSEG_WND = min (nSEG_WND << m_nSND_SHIFT, (u32) TCP_MAX_WINDOW);
+	}
+
 #ifdef TCP_DEBUG
 	CLogger::Get ()->Write (FromTCP, LogDebug,
 				"rx %c%c%c%c%c%c, seq %u, ack %u, win %u, len %u",
@@ -1016,6 +1046,8 @@ int CTCPConnection::PacketReceived (CNetBuffer	*pPacket,
 			m_nISS = CalculateISN ();
 			m_RTOCalculator.Initialize (m_nISS, TCP_MAX_WINDOW, m_nSND_MSS);
 
+			NegotiateWindowScale ();
+
 			m_ForeignIP.Set (rSenderIP);
 			m_nForeignPort = be2le16 (pHeader->nSourcePort);
 			m_Checksum.SetDestinationAddress (rSenderIP);
@@ -1076,6 +1108,8 @@ int CTCPConnection::PacketReceived (CNetBuffer	*pPacket,
 		{
 			m_nRCV_NXT = nSEG_SEQ+1;
 			m_nIRS = nSEG_SEQ;
+
+			NegotiateWindowScale ();
 
 			if (nFlags & TCP_FLAG_ACK)
 			{
@@ -1858,6 +1892,7 @@ boolean CTCPConnection::SendSegment (unsigned nFlags, u32 nSequenceNumber, u32 n
 
 	unsigned nDataOffset = 5;
 	assert (nDataOffset * 4 == sizeof (TTCPHeader));
+	boolean bWindowScaleOption = FALSE;
 	if (nFlags & TCP_FLAG_SYN)
 	{
 		assert (pNetBuffer == 0);
@@ -1865,6 +1900,15 @@ boolean CTCPConnection::SendSegment (unsigned nFlags, u32 nSequenceNumber, u32 n
 		Purpose = CNetBuffer::TCPSendMSS;
 
 		nDataOffset++;
+
+		// RFC 7323 section 2.2: a SYN offers window scaling, a SYN/ACK answers an offer
+		bWindowScaleOption =   nFlags & TCP_FLAG_ACK
+				     ? m_bWindowScale
+				     : m_nRCV_SHIFT > 0;
+		if (bWindowScaleOption)
+		{
+			nDataOffset++;		// NOP and the window scale option
+		}
 	}
 	unsigned nHeaderLength = nDataOffset * 4;
 
@@ -1890,7 +1934,14 @@ boolean CTCPConnection::SendSegment (unsigned nFlags, u32 nSequenceNumber, u32 n
 	pHeader->nSequenceNumber 	= le2be32 (nSequenceNumber);
 	pHeader->nAcknowledgmentNumber	= nFlags & TCP_FLAG_ACK ? le2be32 (nAcknowledgmentNumber) : 0;
 	pHeader->nDataOffsetFlags	= (nDataOffset << TCP_DATA_OFFSET_SHIFT) | nFlags;
-	pHeader->nWindow		= le2be16 (m_nRCV_WND);
+	// RFC 7323 section 2.2: the window of a SYN is never scaled
+	u32 nWindow = m_nRCV_WND;
+	if (   !(nFlags & TCP_FLAG_SYN)
+	    && m_bWindowScale)
+	{
+		nWindow >>= m_nRCV_SHIFT;
+	}
+	pHeader->nWindow		= le2be16 ((u16) min (nWindow, (u32) TCP_MAX_WINDOW));
 	pHeader->nUrgentPointer		= le2be16 (m_nSND_UP);
 
 	if (nFlags & TCP_FLAG_SYN)
@@ -1901,6 +1952,17 @@ boolean CTCPConnection::SendSegment (unsigned nFlags, u32 nSequenceNumber, u32 n
 		pOption->nLength = 4;
 		pOption->Data[0] = TCP_CONFIG_MSS >> 8;
 		pOption->Data[1] = TCP_CONFIG_MSS & 0xFF;
+
+		if (bWindowScaleOption)
+		{
+			u8 *pNOP = (u8 *) pOption + 4;
+			*pNOP = TCP_OPTION_NOP;
+
+			pOption = (TTCPOption *) (pNOP + 1);
+			pOption->nKind   = TCP_OPTION_WINDOW_SCALE;
+			pOption->nLength = 3;
+			pOption->Data[0] = m_nRCV_SHIFT;
+		}
 	}
 
 	pHeader->nChecksum = 0;		// must be 0 for calculation
@@ -1935,6 +1997,12 @@ void CTCPConnection::ScanOptions (TTCPHeader *pHeader)
 	u8 *pHeaderEnd = (u8 *) pHeader+nDataOffset;
 	u16 nFlags = pHeader->nDataOffsetFlags;
 
+	if (nFlags & TCP_FLAG_SYN)		// each SYN offers window scaling anew
+	{
+		m_bPeerWindowScale = FALSE;
+		m_nSND_SHIFT = 0;
+	}
+
 	TTCPOption *pOption = (TTCPOption *) pHeader->Options;
 	while ((u8 *) pOption+2 <= pHeaderEnd)
 	{
@@ -1946,7 +2014,19 @@ void CTCPConnection::ScanOptions (TTCPHeader *pHeader)
 		case TCP_OPTION_NOP:
 			pOption = (TTCPOption *) ((u8 *) pOption+1);
 			break;
-			
+
+		case TCP_OPTION_WINDOW_SCALE:
+			if (   pOption->nLength == 3
+			    && (u8 *) pOption+3 <= pHeaderEnd
+			    && (nFlags & TCP_FLAG_SYN))		// accept in SYN segment only
+			{
+				// RFC 7323 section 2.3: a larger shift count is taken as 14
+				m_nSND_SHIFT = min (pOption->Data[0], (u8) TCP_MAX_WINDOW_SHIFT);
+				m_bPeerWindowScale = TRUE;
+			}
+			pOption = (TTCPOption *) ((u8 *) pOption+pOption->nLength);
+			break;
+
 		case TCP_OPTION_MSS:
 			if (   pOption->nLength == 4
 			    && (u8 *) pOption+4 <= pHeaderEnd)
@@ -1986,6 +2066,18 @@ void CTCPConnection::ScanOptions (TTCPHeader *pHeader)
 			pOption = (TTCPOption *) ((u8 *) pOption+pOption->nLength);
 			break;
 		}
+	}
+}
+
+void CTCPConnection::NegotiateWindowScale (void)
+{
+	// RFC 7323 section 2.2: the windows are scaled only where both SYNs carry the option
+	m_bWindowScale = m_nRCV_SHIFT > 0 && m_bPeerWindowScale;
+	if (!m_bWindowScale)
+	{
+		// the receive window has to fit in the 16-bit TCP field
+		m_nRCV_BUFF = min (m_nRCV_BUFF, (u32) TCP_MAX_WINDOW);
+		m_nRCV_WND = min (m_nRCV_WND, (u32) TCP_MAX_WINDOW);
 	}
 }
 
