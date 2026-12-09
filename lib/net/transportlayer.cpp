@@ -126,12 +126,15 @@ void CTransportLayer::Process (void)
 		}
 	}
 
+	// a terminated connection is deleted only, when its socket has given it up, because
+	// its handle would otherwise go to the next new connection, while the socket still uses it
 	for (unsigned i = 0; i < m_pConnection.GetCount (); i++)
 	{
 		if (m_pConnection[i] != 0)
 		{
-			if (!((CNetConnection *) m_pConnection[i])->IsTerminated ())
-			{			
+			if (   !((CNetConnection *) m_pConnection[i])->IsTerminated ()
+			    || !((CNetConnection *) m_pConnection[i])->IsReleased ())
+			{
 				((CNetConnection *) m_pConnection[i])->Process ();
 			}
 			else
@@ -279,6 +282,8 @@ int CTransportLayer::Connect (const CIPAddress &rIPAddress, u16 nPort, u16 nOwnP
 	int nResult = ((CNetConnection *) m_pConnection[i])->Connect ();
 	if (nResult < 0)
 	{
+		Disconnect (i);		// no socket gets the handle
+
 		return nResult;
 	}
 	
@@ -350,7 +355,11 @@ int CTransportLayer::Disconnect (int hConnection)
 		return -NET_ERROR_INVALID_VALUE;
 	}
 
-	return ((CNetConnection *) m_pConnection[hConnection])->Close ();
+	int nResult = ((CNetConnection *) m_pConnection[hConnection])->Close ();
+
+	((CNetConnection *) m_pConnection[hConnection])->Release ();
+
+	return nResult;
 }
 
 int CTransportLayer::ShutdownSend (int hConnection)
@@ -497,6 +506,18 @@ boolean CTransportLayer::IsConnected (int hConnection) const
 	}
 
 	return ((CNetConnection *) m_pConnection[hConnection])->IsConnected ();
+}
+
+boolean CTransportLayer::IsTerminated (int hConnection) const
+{
+	assert (hConnection >= 0);
+	if (   hConnection >= (int) m_pConnection.GetCount ()
+	    || m_pConnection[hConnection] == 0)
+	{
+		return TRUE;
+	}
+
+	return ((CNetConnection *) m_pConnection[hConnection])->IsTerminated ();
 }
 
 const u8 *CTransportLayer::GetForeignIP (int hConnection) const

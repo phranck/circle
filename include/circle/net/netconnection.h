@@ -73,7 +73,12 @@ public:
 
 	virtual boolean IsConnected (void) const = 0;
 	virtual boolean IsTerminated (void) const = 0;
-	
+
+	// the owner of the connection has given it up, the transport layer deletes it, when
+	// it has terminated (until then its handle stays with the owner)
+	void Release (void);
+	boolean IsReleased (void) const;
+
 	virtual void Process (void) = 0;
 
 	// returns: -1: invalid packet, 0: not to me, 1: packet consumed
@@ -106,6 +111,9 @@ protected:
 	u16 m_nMSS;
 
 	CChecksumCalculator m_Checksum;
+
+private:
+	boolean m_bReleased;
 };
 
 #endif

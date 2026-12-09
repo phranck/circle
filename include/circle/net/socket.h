@@ -159,6 +159,9 @@ public:
 private:
 	CSocket (CSocket &rSocket, int hConnection);
 
+	// a listening connection, which has a remote host or has ended
+	boolean IsListenConnectionReady (int hConnection) const;
+
 private:
 	CNetConfig	*m_pNetConfig;
 	CTransportLayer	*m_pTransportLayer;

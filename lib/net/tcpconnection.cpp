@@ -717,6 +717,7 @@ void CTCPConnection::Process (void)
 		NEW_STATE (TCPStateClosed);
 		m_Event.Set ();
 		m_TxEvent.Set ();
+		m_bTimedOut = FALSE;		// the next pass stops the timers, as for any closed connection
 		return;
 	}
 
@@ -736,12 +737,10 @@ void CTCPConnection::Process (void)
 	switch (m_State)
 	{
 	case TCPStateClosed:
-		if (m_bHalfClosed)	// kept for the user, nothing is sent or timed any more
+		// kept until the socket gives it up, nothing is sent or timed any more
+		for (unsigned nTimer = TCPTimerUser; nTimer < TCPTimerUnknown; nTimer++)
 		{
-			for (unsigned nTimer = TCPTimerUser; nTimer < TCPTimerUnknown; nTimer++)
-			{
-				StopTimer (nTimer);
-			}
+			StopTimer (nTimer);
 		}
 		return;
 

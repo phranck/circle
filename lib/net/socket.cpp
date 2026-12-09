@@ -216,13 +216,14 @@ CSocket *CSocket::Accept (CIPAddress *pForeignIP, u16 *pForeignPort)
 	assert (m_pTransportLayer != 0);
 	assert (m_nBackLog <= SOCKET_MAX_LISTEN_BACKLOG);
 
-	// find a connection, which is already active or will be active first (with lowest handle)
+	// find a connection, which is already active or has ended before it was accepted, or
+	// will be active first (with lowest handle)
 #define INT_MAX		0x7FFFFFFF
 	int hConnection = INT_MAX;
 	unsigned nIndex = SOCKET_MAX_LISTEN_BACKLOG;
 	for (unsigned i = 0; i < m_nBackLog; i++)
 	{
-		if (m_pTransportLayer->IsConnected (m_hListenConnection[i]))
+		if (IsListenConnectionReady (m_hListenConnection[i]))
 		{
 			hConnection = m_hListenConnection[i];
 			nIndex = i;
@@ -250,6 +251,12 @@ CSocket *CSocket::Accept (CIPAddress *pForeignIP, u16 *pForeignPort)
 	{
 		pNewSocket = new CSocket (*this, hConnection);
 		assert (pNewSocket != 0);
+	}
+	else
+	{
+		// the remote host has reset or closed the connection before, nobody else
+		// would close it
+		m_pTransportLayer->Disconnect (hConnection);
 	}
 
 	// replace the returned connection with a new listening one
@@ -604,7 +611,7 @@ CSocket::TStatus CSocket::GetStatus (void) const
 
 		for (unsigned i = 0; i < m_nBackLog; i++)
 		{
-			if (m_pTransportLayer->IsConnected (m_hListenConnection[i]))
+			if (IsListenConnectionReady (m_hListenConnection[i]))
 			{
 				Status.bRxReady = TRUE;
 
@@ -621,4 +628,13 @@ CSocket::TStatus CSocket::GetStatus (void) const
 	}
 
 	return m_pTransportLayer->GetStatus (m_hConnection);
+}
+
+boolean CSocket::IsListenConnectionReady (int hConnection) const
+{
+	assert (m_pTransportLayer != 0);
+
+	// Accept() does not wait for a connection, which has ended, but replaces it
+	return    m_pTransportLayer->IsConnected (hConnection)
+	       || m_pTransportLayer->IsTerminated (hConnection);
 }
