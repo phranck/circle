@@ -141,16 +141,34 @@ u32 CReassemblyQueue::Dequeue (u32 nRCV_NXT)
 			static_cast<const u32 *> (pNetBuffer->GetPrivateData ());
 		assert (pSequenceNumber);
 
-		if (nRCV_NXT != *pSequenceNumber)
+		u32 nSequenceNumber = *pSequenceNumber;
+		if (lt (nRCV_NXT, nSequenceNumber))
 		{
 			break;
 		}
 
 		size_t ulLength = pNetBuffer->GetLength ();
-		nRCV_NXT += ulLength;
 		m_ulCurrentBytes -= ulLength;
 
 		m_List.Remove (pElem);
+
+		// a retransmission in order may have brought the start of this segment
+		// already, so only the bytes from nRCV_NXT on are taken
+		u32 nReceived = nRCV_NXT - nSequenceNumber;
+		if (nReceived >= ulLength)
+		{
+			delete pNetBuffer;
+
+			continue;
+		}
+
+		if (nReceived > 0)
+		{
+			pNetBuffer->RemoveHeader (nReceived);
+			ulLength -= nReceived;
+		}
+
+		nRCV_NXT += ulLength;
 
 		m_pRxQueue->Enqueue (pNetBuffer);
 	}
