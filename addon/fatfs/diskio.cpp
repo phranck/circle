@@ -74,6 +74,27 @@ static const char *s_pVolumeName[FF_VOLUMES] =
 	"nvme1"
 };
 
+/* The sectors, which a write gives the device of each drive with one call.
+ * f_write () writes the clusters, which follow each other on the volume, with
+ * one disk_write (), so a write can hold many MByte. The SD card and eMMC
+ * driver (CEMMCDevice) sends a write of up to 65535 blocks as one command,
+ * and a card takes fewer and longer commands several times faster. The other
+ * devices get at most 64 KByte with one call, the largest cluster, which is
+ * the most a call held before. */
+#define MAX_WRITE_SECTORS_CARD	(0x1000000 / SECTOR_SIZE)
+#define MAX_WRITE_SECTORS_OTHER	(0x10000 / SECTOR_SIZE)
+
+static const unsigned s_nMaxWriteSectors[FF_VOLUMES] =
+{
+	MAX_WRITE_SECTORS_CARD,		/* emmc1 */
+	MAX_WRITE_SECTORS_CARD,		/* emmc2 */
+	MAX_WRITE_SECTORS_OTHER,	/* umsd1 */
+	MAX_WRITE_SECTORS_OTHER,	/* umsd2 */
+	MAX_WRITE_SECTORS_OTHER,	/* umsd3 */
+	MAX_WRITE_SECTORS_OTHER,	/* ufd1 */
+	MAX_WRITE_SECTORS_OTHER		/* nvme1 */
+};
+
 static CDevice *s_pVolume[FF_VOLUMES] = {0};
 
 static u8 *s_pBuffer = 0;
@@ -490,38 +511,49 @@ DRESULT disk_write (
 		return RES_NOTRDY;
 	}
 
-	/* Ensure that the transfer buffer is word aligned */
-	const BYTE *pBuffer = buff;
-	unsigned nSize = count * SECTOR_SIZE;
-	if (((uintptr) pBuffer & 3) != 0)
+	for (UINT nDone = 0; nDone < count; )
 	{
-		if (s_nBufferSize < nSize)
+		UINT nSectors = count - nDone;
+		if (nSectors > s_nMaxWriteSectors[pdrv])
 		{
-			delete [] s_pBuffer;
-
-			s_nBufferSize = nSize;
-
-			s_pBuffer = new u8[s_nBufferSize];
-			assert (s_pBuffer != 0);
+			nSectors = s_nMaxWriteSectors[pdrv];
 		}
 
-		memcpy (s_pBuffer, buff, nSize);
+		/* Ensure that the transfer buffer is word aligned */
+		const BYTE *pBuffer = buff + nDone * SECTOR_SIZE;
+		unsigned nSize = nSectors * SECTOR_SIZE;
+		if (((uintptr) pBuffer & 3) != 0)
+		{
+			if (s_nBufferSize < nSize)
+			{
+				delete [] s_pBuffer;
 
-		pBuffer = s_pBuffer;
-	}
+				s_nBufferSize = nSize;
 
-	QWORD offset = sector;
-	offset *= SECTOR_SIZE;
-	pDevice->Seek (offset);
+				s_pBuffer = new u8[s_nBufferSize];
+				assert (s_pBuffer != 0);
+			}
 
-	if (pDevice->Write (pBuffer, nSize) < 0)
-	{
+			memcpy (s_pBuffer, pBuffer, nSize);
+
+			pBuffer = s_pBuffer;
+		}
+
+		QWORD offset = sector + nDone;
+		offset *= SECTOR_SIZE;
+		pDevice->Seek (offset);
+
+		if (pDevice->Write (pBuffer, nSize) < 0)
+		{
 #ifdef FATFS_READ_AHEAD
-		/* The device can hold some of the written sectors or a part of them. */
-		s_ReadAhead[pdrv].Invalidate ();
+			/* The device can hold some of the written sectors or a part of them. */
+			s_ReadAhead[pdrv].Invalidate ();
 #endif
 
-		return RES_ERROR;
+			return RES_ERROR;
+		}
+
+		nDone += nSectors;
 	}
 
 #ifdef FATFS_READ_AHEAD
