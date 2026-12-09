@@ -4176,6 +4176,43 @@ FRESULT f_read (
 
 #if !FF_FS_READONLY
 /*-----------------------------------------------------------------------*/
+/* File access - Check if the next cluster follows on the volume         */
+/*-----------------------------------------------------------------------*/
+/* f_write() writes the whole sectors of a call to the clusters that follow
+/  each other on the volume with one disk_write(), as one command to the
+/  device. Within the file the chain or the cluster map tells the next
+/  cluster. At the chain's end create_chain() takes the next cluster of the
+/  volume where it is free, so that one follows as well. */
+
+static int next_clust_follows (	/* 1:The next cluster is clst + 1, 0:It is not or it is unknown */
+	FIL* fp,		/* Pointer to the file object */
+	DWORD clst,		/* Current cluster of the file */
+	FSIZE_t ofs		/* File offset of the next cluster */
+)
+{
+	DWORD cs;
+	FATFS *fs = fp->obj.fs;
+
+
+#if FF_FS_EXFAT
+	if (fs->fs_type == FS_EXFAT) return 0;	/* exFAT keeps its chains apart */
+#endif
+	if (clst + 1 >= fs->n_fatent) return 0;	/* The last cluster of the volume? */
+#if FF_USE_FASTSEEK
+	if (fp->cltbl) return clmt_clust(fp, ofs) == clst + 1;	/* The map holds the whole file */
+#else
+	(void)ofs;
+#endif
+	cs = get_fat(&fp->obj, clst);
+	if (cs == clst + 1) return 1;	/* Linked to the cluster after it? */
+	if (cs < fs->n_fatent || cs == 0xFFFFFFFF) return 0;	/* Linked elsewhere, insane, or a disk error */
+	return fs->free_clst != 0 && get_fat(&fp->obj, clst + 1) == 0;	/* The chain's end, and the cluster after it is free? */
+}
+
+
+
+
+/*-----------------------------------------------------------------------*/
 /* API: Write File                                                       */
 /*-----------------------------------------------------------------------*/
 
@@ -4250,6 +4287,14 @@ FRESULT f_write (
 			if (cc > 0) {					/* Write maximum contiguous sectors directly */
 				if (csect + cc > fs->csize) {	/* Clip at cluster boundary */
 					cc = fs->csize - csect;
+				}
+				/* Go on into each cluster that follows on the volume */
+				while (cc < btw / SS(fs) && next_clust_follows(fp, fp->clust, fp->fptr + (FSIZE_t)cc * SS(fs))) {
+					clst = create_chain(&fp->obj, fp->clust);	/* Follow or stretch the chain into it */
+					if (clst == 0xFFFFFFFF) ABORT(fs, FR_DISK_ERR);
+					if (clst != fp->clust + 1) ABORT(fs, FR_INT_ERR);
+					fp->clust = clst;
+					cc += (btw / SS(fs) - cc < fs->csize) ? btw / SS(fs) - cc : fs->csize;
 				}
 				if (disk_write(fs->pdrv, wbuff, sect, cc) != RES_OK) ABORT(fs, FR_DISK_ERR);
 #if FF_FS_MINIMIZE <= 2
