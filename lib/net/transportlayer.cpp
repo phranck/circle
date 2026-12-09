@@ -70,7 +70,11 @@ void CTransportLayer::Process (void)
 		{
 			for (unsigned i = 0; i < m_pConnection.GetCount (); i++)
 			{
-				if (m_pConnection[i] == 0)
+				// a terminated connection, which waits for its socket to give it up,
+				// takes no packet, so a client that comes back from the same port
+				// reaches a listening connection
+				if (   m_pConnection[i] == 0
+				    || ((CNetConnection *) m_pConnection[i])->IsTerminated ())
 				{
 					continue;
 				}
