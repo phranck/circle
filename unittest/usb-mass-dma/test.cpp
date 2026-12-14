@@ -17,8 +17,13 @@ using boolean = bool;
 #define PACKED __attribute__ ((packed))
 #define DMA_BUFFER(type, name, size) alignas(64) type name[size]
 #define IS_CACHE_ALIGNED(ptr, len) (((uintptr (ptr) | (len)) & 63) == 0)
-static uintptr kernelEnd;
-#define MEM_KERNEL_END kernelEnd
+// Stand in for the linker's section boundaries, including a gap between sections.
+alignas(64) static u8 image[2560];
+#define __data_start image[64]
+#define __data_end image[640]
+#define __bss_start image[768]
+#define __bss_end image[1344]
+#define MEM_KERNEL_END uintptr (image + 1920)
 enum { HEAP_DMA30, DESCRIPTOR_ENDPOINT, REQUEST_TO_ENDPOINT, REQUEST_OUT, CLEAR_FEATURE,
        ENDPOINT_HALT, REQUEST_CLASS, REQUEST_TO_INTERFACE, LogError, LogDebug };
 void *operator new[] (size_t size, int) { return ::operator new[] (size); }
@@ -104,17 +109,18 @@ int CUSBHostController::Transfer (CUSBEndpoint *, void *buffer, size_t size)
 
 int main ()
 {
-	alignas(64) u8 bytes[UMSD_BLOCK_SIZE + 192];
-	kernelEnd = uintptr (bytes + 64);
 	CUSBHostController host {};
 	CUSBFunction function (&host);
 	CUSBBulkOnlyMassStorageDevice drive (&function);
-	// Below, at and above the kernel boundary, then a misaligned external buffer.
-	for (unsigned offset : {0U, 64U, 128U, 129U})
+	// Check both ends of .data and .bss, including aligned starts whose
+	// transfers cross the end, gaps, and aligned and unaligned external buffers.
+	for (unsigned offset : {0U, 64U, 65U, 128U, 192U, 640U, 768U, 769U, 832U, 896U, 1344U,
+				1920U, 1984U, 1985U})
 	{
-		u8 *buffer = bytes + offset;
+		u8 *buffer = image + offset;
 		host.original = buffer;
-		host.direct = offset == 128;
+		host.direct = offset == 64 || offset == 128 || offset == 768
+			   || offset == 832 || offset == 1984;
 		memset (buffer, 0xa5, UMSD_BLOCK_SIZE);
 		assert (drive.Write (buffer, UMSD_BLOCK_SIZE) == UMSD_BLOCK_SIZE);
 		assert (drive.Read (buffer, UMSD_BLOCK_SIZE) == UMSD_BLOCK_SIZE);

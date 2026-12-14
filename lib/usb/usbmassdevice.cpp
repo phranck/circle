@@ -26,7 +26,9 @@
 #include <circle/synchronize.h>
 #include <circle/macros.h>
 #include <circle/new.h>
-#include <circle/memorymap.h>
+#if RASPPI >= 4
+#include "xhcibuffer.h"
+#endif
 #include <assert.h>
 
 #define MAX_TRIES	8				// max. read / write attempts
@@ -604,10 +606,9 @@ int CUSBBulkOnlyMassStorageDevice::Command (void *pCmdBlk, size_t nCmdBlkLen,
 		assert (pBuffer != 0);
 
 		u8 *pDMABuffer = 0;
-		// xHCI cannot use a buffer in the kernel image, even on a cache line.
 		if (   !IS_CACHE_ALIGNED (pBuffer, nBufLen)
 #if RASPPI >= 4
-		    || (uintptr) pBuffer <= MEM_KERNEL_END
+		    || !IsXHCIBuffer (pBuffer, nBufLen)
 #endif
 		   )
 		{
