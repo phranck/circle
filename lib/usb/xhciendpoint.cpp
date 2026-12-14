@@ -30,6 +30,7 @@
 #include <circle/util.h>
 #include <circle/debug.h>
 #include <assert.h>
+#include "xhcibuffer.h"
 
 static const char From[] = "xhciep";
 
@@ -284,7 +285,7 @@ boolean CXHCIEndpoint::TransferAsync (CUSBRequest *pURB, unsigned nTimeoutMs)
 
 		assert (pBuffer != 0);
 		assert (nBufLen > 0);
-		assert ((uintptr) pBuffer > MEM_KERNEL_END);
+		assert (IsXHCIBuffer (pBuffer, nBufLen));
 		CleanAndInvalidateDataCacheRange ((uintptr) pBuffer, nBufLen);
 
 		if (!EnqueueTRB (  XHCI_TRB_TYPE_NORMAL << XHCI_TRB_CONTROL_TRB_TYPE__SHIFT
@@ -342,7 +343,7 @@ boolean CXHCIEndpoint::TransferAsync (CUSBRequest *pURB, unsigned nTimeoutMs)
 		{
 			assert (pBuffer != 0);
 			assert (nBufLen > 0);
-			assert ((uintptr) pBuffer > MEM_KERNEL_END);
+			assert (IsXHCIBuffer (pBuffer, nBufLen));
 			CleanAndInvalidateDataCacheRange ((uintptr) pBuffer, nBufLen);
 
 			if (!EnqueueTRB (  XHCI_TRB_TYPE_DATA_STAGE << XHCI_TRB_CONTROL_TRB_TYPE__SHIFT
@@ -368,7 +369,7 @@ boolean CXHCIEndpoint::TransferAsync (CUSBRequest *pURB, unsigned nTimeoutMs)
 
 		assert (pBuffer != 0);
 		assert (nBufLen > 0);
-		assert ((uintptr) pBuffer > MEM_KERNEL_END);
+		assert (IsXHCIBuffer (pBuffer, nBufLen));
 		CleanAndInvalidateDataCacheRange ((uintptr) pBuffer, nBufLen);
 
 		u32 nPackets = pURB->GetNumIsoPackets ();

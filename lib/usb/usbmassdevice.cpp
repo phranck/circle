@@ -26,6 +26,9 @@
 #include <circle/synchronize.h>
 #include <circle/macros.h>
 #include <circle/new.h>
+#if RASPPI >= 4
+#include "xhcibuffer.h"
+#endif
 #include <assert.h>
 
 #define MAX_TRIES	8				// max. read / write attempts
@@ -603,7 +606,11 @@ int CUSBBulkOnlyMassStorageDevice::Command (void *pCmdBlk, size_t nCmdBlkLen,
 		assert (pBuffer != 0);
 
 		u8 *pDMABuffer = 0;
-		if (!IS_CACHE_ALIGNED (pBuffer, nBufLen))
+		if (   !IS_CACHE_ALIGNED (pBuffer, nBufLen)
+#if RASPPI >= 4
+		    || !IsXHCIBuffer (pBuffer, nBufLen)
+#endif
+		   )
 		{
 			pDMABuffer = new (HEAP_DMA30) u8[nBufLen];
 			assert (pDMABuffer != 0);
