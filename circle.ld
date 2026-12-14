@@ -53,7 +53,9 @@ SECTIONS
 	}
 
 	.data : {
+		__data_start = .;
 		*(.data*)
+		__data_end = .;
 	}
 
 	.tdata : ALIGN(8) {

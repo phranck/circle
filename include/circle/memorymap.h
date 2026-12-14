@@ -22,6 +22,12 @@
 #ifndef _circle_memorymap_h
 #define _circle_memorymap_h
 
+#ifdef __cplusplus
+// Writable static storage in circle.ld. Each end is exclusive.
+extern unsigned char __data_start, __data_end;
+extern unsigned char __bss_start, __bss_end;
+#endif
+
 #if AARCH == 64
 	#include <circle/memorymap64.h>
 #else
