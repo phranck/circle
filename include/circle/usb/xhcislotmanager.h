@@ -55,7 +55,7 @@ private:
 
 	u64 *m_pDCBAA;
 
-	CXHCIUSBDevice	*m_pUSBDevice[XHCI_CONFIG_MAX_SLOTS];
+	CXHCIUSBDevice	*m_pUSBDevice[XHCI_SLOT_CAPACITY];
 };
 
 #endif

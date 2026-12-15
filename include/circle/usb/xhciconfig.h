@@ -40,7 +40,19 @@
 // Driver Configuration
 //
 #if RASPPI == 4
-#ifdef USE_XHCI_INTERNAL
+// USE_XHCI_CM4_AUTO selects one host for the lifetime of the BCM2711 USB stack.
+// The internal host requires otg_mode=1 under [cm4] in config.txt.
+#if defined (USE_XHCI_CM4_AUTO) && !defined (USE_XHCI_INTERNAL)
+#define XHCI_AUTO_SELECT
+extern bool XHCIInternal;
+#define XHCI_SUPPORTED_VERSION		(XHCIInternal ? 0x110 : 0x100)
+#define XHCI_CONFIG_MAX_SLOTS		(XHCIInternal ? 64U : 32U)
+#define XHCI_CONFIG_MAX_PORTS		(XHCIInternal ? 1U : 5U)
+#define XHCI_CONTEXT_SIZE		32	// common fields, stride below
+#define XHCI_CONTEXT_STRIDE		(XHCIInternal ? 64U : 32U)
+#define XHCI_SLOT_CAPACITY		64
+#define XHCI_PORT_CAPACITY		5
+#elif defined (USE_XHCI_INTERNAL)
 #define XHCI_SUPPORTED_VERSION		0x110
 #define XHCI_CONFIG_MAX_SLOTS		64
 #define XHCI_CONFIG_MAX_PORTS		1
@@ -56,6 +68,12 @@
 #define XHCI_CONFIG_MAX_SLOTS		64
 #define XHCI_CONFIG_MAX_PORTS		3
 #define XHCI_CONTEXT_SIZE		64
+#endif
+
+#ifndef XHCI_AUTO_SELECT
+#define XHCI_CONTEXT_STRIDE		XHCI_CONTEXT_SIZE
+#define XHCI_SLOT_CAPACITY		XHCI_CONFIG_MAX_SLOTS
+#define XHCI_PORT_CAPACITY		XHCI_CONFIG_MAX_PORTS
 #endif
 
 #define XHCI_CONFIG_EVENT_RING_SIZE	256

@@ -223,26 +223,26 @@ TXHCIInputContext *CXHCIUSBDevice::GetInputContextAddressDevice (void)
 	pInputContext->Control.AddContextFlags = 3;	// set A0 and A1
 
 	// set slot context
-	pInputContext->Device.Slot.RootHubPortNumber = GetRootHubPortID ();
-	pInputContext->Device.Slot.RouteString = GetRouteString ();
-	pInputContext->Device.Slot.Speed = XHCI_USB_SPEED_TO_PSI (GetSpeed ());
-	pInputContext->Device.Slot.ContextEntries = 1;
+	pInputContext->GetSlot ().RootHubPortNumber = GetRootHubPortID ();
+	pInputContext->GetSlot ().RouteString = GetRouteString ();
+	pInputContext->GetSlot ().Speed = XHCI_USB_SPEED_TO_PSI (GetSpeed ());
+	pInputContext->GetSlot ().ContextEntries = 1;
 
 	if (IsSplit ())
 	{
-		pInputContext->Device.Slot.TTHubSlotID = GetHubAddress ();
-		pInputContext->Device.Slot.TTPortNumber = GetHubPortNumber ();
+		pInputContext->GetSlot ().TTHubSlotID = GetHubAddress ();
+		pInputContext->GetSlot ().TTPortNumber = GetHubPortNumber ();
 
 		CUSBDevice *pTTHubDevice = GetTTHubDevice ();
 		assert (pTTHubDevice != 0);
 		const TUSBHubInfo *pTTHubInfo = pTTHubDevice->GetHubInfo ();
 		assert (pTTHubInfo != 0);
 
-		pInputContext->Device.Slot.MTT = pTTHubInfo->HasMultipleTTs ? 1 : 0;
+		pInputContext->GetSlot ().MTT = pTTHubInfo->HasMultipleTTs ? 1 : 0;
 	}
 
 	// set EP0 context
-	TXHCIEndpointContext *pEP0Context = &pInputContext->Device.Endpoint[0];
+	TXHCIEndpointContext *pEP0Context = pInputContext->GetEndpoint (1);
 
 	assert (m_pEndpoint[0] != 0);
 	CXHCIRing *pTransferRing = m_pEndpoint[0]->GetTransferRing ();
@@ -293,8 +293,7 @@ TXHCIInputContext *CXHCIUSBDevice::GetInputContextEnableHubFunction (void)
 		(TXHCIInputContext *) XHCI_ALIGN_PTR (m_pInputContextBuffer, XHCI_PAGE_SIZE);
 
 	assert (m_pDeviceContext != 0);
-	memset (&pInputContext->Control, 0, sizeof pInputContext->Control);
-	memcpy (&pInputContext->Device, m_pDeviceContext, sizeof pInputContext->Device);
+	pInputContext->CopyDevice (m_pDeviceContext);
 
 	// set input control context
 	pInputContext->Control.AddContextFlags = 1;	// set A0
@@ -304,13 +303,13 @@ TXHCIInputContext *CXHCIUSBDevice::GetInputContextEnableHubFunction (void)
 	const TUSBHubInfo *pHubInfo = GetHubInfo ();
 	assert (pHubInfo != 0);
 
-	pInputContext->Device.Slot.Hub = 1;
-	pInputContext->Device.Slot.NumberOfPorts = pHubInfo->NumberOfPorts;
+	pInputContext->GetSlot ().Hub = 1;
+	pInputContext->GetSlot ().NumberOfPorts = pHubInfo->NumberOfPorts;
 
 	if (GetSpeed () == USBSpeedHigh)
 	{
-		pInputContext->Device.Slot.MTT = pHubInfo->HasMultipleTTs ? 1 : 0;
-		pInputContext->Device.Slot.TTT = pHubInfo->TTThinkTime;
+		pInputContext->GetSlot ().MTT = pHubInfo->HasMultipleTTs ? 1 : 0;
+		pInputContext->GetSlot ().TTT = pHubInfo->TTThinkTime;
 	}
 
 	CleanAndInvalidateDataCacheRange ((uintptr) pInputContext, sizeof *pInputContext);

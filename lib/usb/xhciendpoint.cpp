@@ -558,16 +558,14 @@ TXHCIInputContext *CXHCIEndpoint::GetInputContextSetMaxPacketSize (void)
 		(TXHCIInputContext *) XHCI_ALIGN_PTR (m_pInputContextBuffer, XHCI_PAGE_SIZE);
 
 	assert (m_pDevice != 0);
-	memset (&pInputContext->Control, 0, sizeof pInputContext->Control);
-	memcpy (&pInputContext->Device, m_pDevice->GetDeviceContext (),
-		sizeof pInputContext->Device);
+	pInputContext->CopyDevice (m_pDevice->GetDeviceContext ());
 
 	// set input control context
 	pInputContext->Control.AddContextFlags = 2;		// set A1
 	pInputContext->Control.DropContextFlags = 2;		// set D1
 
 	// set EP context
-	TXHCIEndpointContext *pEPContext = &pInputContext->Device.Endpoint[0];
+	TXHCIEndpointContext *pEPContext = pInputContext->GetEndpoint (1);
 
 	pEPContext->MaxPacketSize = m_usMaxPacketSize;
 
@@ -593,7 +591,7 @@ TXHCIInputContext *CXHCIEndpoint::GetInputContextConfigureEndpoint (void)
 	pInputContext->Control.DropContextFlags = 1 << m_uchEndpointID;
 
 	// set EP context
-	TXHCIEndpointContext *pEPContext = &pInputContext->Device.Endpoint[m_uchEndpointID-1];
+	TXHCIEndpointContext *pEPContext = pInputContext->GetEndpoint (m_uchEndpointID);
 
 	assert (m_pTransferRing != 0);
 	pEPContext->TRDequeuePointer =
