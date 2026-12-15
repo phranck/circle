@@ -58,8 +58,13 @@ public:
 
 	~CBcmPCIeHostBridge (void);
 
+	/// \param pNoLink Optional result for an empty bus (Initialize returns FALSE).
 	/// \return Operation successful?
-	boolean Initialize (void);
+	boolean Initialize (boolean *pNoLink = 0);
+
+	/// Read the identity of function 01:00.0 without programming the endpoint.
+	/// \return FALSE on link loss or invalid configuration data.
+	boolean ReadEndpoint (u32 *pID, u32 *pClassCode, u8 *pHeader);
 
 	/// \param nClassCode 24-bit PCI class code of the device to be used
 	/// \param nSlot Slot number of the device to be used
