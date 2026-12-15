@@ -29,7 +29,10 @@
 #include <assert.h>
 
 #if RASPPI == 4
-#ifdef USE_XHCI_INTERNAL
+#ifdef XHCI_AUTO_SELECT
+bool XHCIInternal = false;
+	#define ARM_IRQ_XHCI	(XHCIInternal ? ARM_IRQ_XHCI_INTERNAL : ARM_IRQ_PCIE_HOST_INTA)
+#elif defined (USE_XHCI_INTERNAL)
 	#define ARM_IRQ_XHCI	ARM_IRQ_XHCI_INTERNAL
 #else
 	#define ARM_IRQ_XHCI	ARM_IRQ_PCIE_HOST_INTA
@@ -113,11 +116,64 @@ CXHCIDevice::~CXHCIDevice (void)
 
 boolean CXHCIDevice::Initialize (boolean bScanDevices)
 {
-	// init class-specific allocators in USB library
+#ifdef XHCI_AUTO_SELECT
+	const bool bCM4 = CMachineInfo::Get ()->GetMachineModel () == MachineModelCM4;
+	boolean bNoLink;
+	XHCIInternal = false;
+	if (!m_PCIeHostBridge.Initialize (bCM4 ? &bNoLink : 0))
+	{
+		if (!bCM4 || !bNoLink)
+		{
+			CLogger::Get ()->Write (From, LogError, "Cannot initialize PCIe host bridge");
+			return FALSE;
+		}
+
+		CLogger::Get ()->Write (From, LogNotice, "No PCIe link, using internal xHCI");
+		XHCIInternal = true;
+	}
+	else if (bCM4)
+	{
+		u32 nID, nClass;
+		u8 uchHeader;
+		if (!m_PCIeHostBridge.ReadEndpoint (&nID, &nClass, &uchHeader))
+		{
+			CLogger::Get ()->Write (From, LogError, "Cannot identify PCIe endpoint");
+			return FALSE;
+		}
+
+		// Never notify the firmware or write BARs for another device.
+		if (nID != 0x34831106)	// VIA VL805
+		{
+			CLogger::Get ()->Write (From, LogNotice,
+						"PCIe device %08X, using internal xHCI", nID);
+			XHCIInternal = true;
+		}
+		else if (nClass != XHCI_PCI_CLASS_CODE || uchHeader != 0)
+		{
+			CLogger::Get ()->Write (From, LogError, "Invalid VL805 configuration");
+			return FALSE;
+		}
+		else
+		{
+			CLogger::Get ()->Write (From, LogNotice, "Using PCIe VL805");
+		}
+	}
+#elif RASPPI == 4 && !defined (USE_XHCI_INTERNAL)
+	if (!m_PCIeHostBridge.Initialize ())
+	{
+		CLogger::Get ()->Write (From, LogError, "Cannot initialize PCIe host bridge");
+		return FALSE;
+	}
+#endif
+
 	INIT_PROTECTED_CLASS_ALLOCATOR (CUSBRequest, XHCI_CONFIG_MAX_REQUESTS, IRQ_LEVEL);
 
-#ifdef USE_XHCI_INTERNAL
+#if defined (USE_XHCI_INTERNAL) || defined (XHCI_AUTO_SELECT)
+#ifdef XHCI_AUTO_SELECT
+	if (XHCIInternal)
+#else
 	if (CMachineInfo::Get ()->GetMachineModel () != MachineModel4B)
+#endif
 	{
 		CBcmPropertyTags Tags;
 		TPropertyTagPowerState PowerState;
@@ -132,34 +188,38 @@ boolean CXHCIDevice::Initialize (boolean bScanDevices)
 			return FALSE;
 		}
 	}
-#elif RASPPI == 4
-	// PCIe init
-	if (!m_PCIeHostBridge.Initialize ())
+#endif
+#if RASPPI == 4 && !defined (USE_XHCI_INTERNAL)
+#ifdef XHCI_AUTO_SELECT
+	else
+#endif
 	{
-		CLogger::Get ()->Write (From, LogError, "Cannot initialize PCIe host bridge");
+		// load VIA VL805 firmware after PCIe reset
+		CBcmPropertyTags Tags;
+		TPropertyTagSimple NotifyXHCIReset;
+		NotifyXHCIReset.nValue =   XHCI_PCIE_BUS  << 20
+					 | XHCI_PCIE_SLOT << 15
+					 | XHCI_PCIE_FUNC << 12;
+		Tags.GetTag (PROPTAG_NOTIFY_XHCI_RESET, &NotifyXHCIReset, sizeof NotifyXHCIReset, 4);
 
-		return FALSE;
-	}
+		if (!m_PCIeHostBridge.EnableDevice (XHCI_PCI_CLASS_CODE, XHCI_PCIE_SLOT, XHCI_PCIE_FUNC))
+		{
+			CLogger::Get ()->Write (From, LogError, "Cannot enable xHCI device");
 
-	// load VIA VL805 firmware after PCIe reset
-	CBcmPropertyTags Tags;
-	TPropertyTagSimple NotifyXHCIReset;
-	NotifyXHCIReset.nValue =   XHCI_PCIE_BUS  << 20
-				 | XHCI_PCIE_SLOT << 15
-				 | XHCI_PCIE_FUNC << 12;
-	Tags.GetTag (PROPTAG_NOTIFY_XHCI_RESET, &NotifyXHCIReset, sizeof NotifyXHCIReset, 4);
-
-	if (!m_PCIeHostBridge.EnableDevice (XHCI_PCI_CLASS_CODE, XHCI_PCIE_SLOT, XHCI_PCIE_FUNC))
-	{
-		CLogger::Get ()->Write (From, LogError, "Cannot enable xHCI device");
-
-		return FALSE;
+			return FALSE;
+		}
 	}
 #endif
 
 	uintptr nBaseAddress = ARM_XHCI0_BASE;
 #if RASPPI == 4
 	assert (m_nDevice == 0);
+#ifdef XHCI_AUTO_SELECT
+	if (XHCIInternal)
+	{
+		nBaseAddress = ARM_XHCI_INTERNAL_BASE;
+	}
+#endif
 #else
 	assert (m_nDevice <= 1);
 	if (m_nDevice == 1)
@@ -183,25 +243,40 @@ boolean CXHCIDevice::Initialize (boolean bScanDevices)
 	assert (m_pMMIO != 0);
 
 	// get some capabilities
-#ifndef NDEBUG
+#if !defined (NDEBUG) || defined (XHCI_AUTO_SELECT)
 	unsigned nMaxSlots =   m_pMMIO->cap_read32 (XHCI_REG_CAP_HCSPARAMS1)
 			     & XHCI_REG_CAP_HCSPARAMS1_MAX_SLOTS__MASK;
+#ifndef XHCI_AUTO_SELECT
 	assert (XHCI_CONFIG_MAX_SLOTS <= nMaxSlots);
+#endif
 #endif
 
 	unsigned nMaxPorts =      (m_pMMIO->cap_read32 (XHCI_REG_CAP_HCSPARAMS1)
 			        & XHCI_REG_CAP_HCSPARAMS1_MAX_PORTS__MASK)
 			     >> XHCI_REG_CAP_HCSPARAMS1_MAX_PORTS__SHIFT;
+#ifdef XHCI_AUTO_SELECT
+	bool bLarge = m_pMMIO->cap_read32 (XHCI_REG_CAP_HCCPARAMS) & XHCI_REG_CAP_HCCPARAMS1_CSZ;
+	if (   bLarge != XHCIInternal || nMaxSlots < XHCI_CONFIG_MAX_SLOTS
+	    || !nMaxPorts || nMaxPorts > XHCI_CONFIG_MAX_PORTS)
+	{
+		CLogger::Get ()->Write (From, LogError, "Invalid xHCI capabilities (%u/%u/%u)",
+					nMaxSlots, nMaxPorts, (unsigned) bLarge);
+		return FALSE;
+	}
+#else
 	assert (XHCI_CONFIG_MAX_PORTS >= nMaxPorts);
+#endif
 
 	unsigned nMaxScratchpadBufs =      (m_pMMIO->cap_read32 (XHCI_REG_CAP_HCSPARAMS2)
 				         & XHCI_REG_CAP_HCSPARAMS2_MAX_SCRATCHPAD_BUFS__MASK)
 				      >> XHCI_REG_CAP_HCSPARAMS2_MAX_SCRATCHPAD_BUFS__SHIFT;
 
+#ifndef XHCI_AUTO_SELECT
 #if XHCI_CONTEXT_SIZE == 64
 	assert (m_pMMIO->cap_read32 (XHCI_REG_CAP_HCCPARAMS) & XHCI_REG_CAP_HCCPARAMS1_CSZ);
 #else
 	assert (!(m_pMMIO->cap_read32 (XHCI_REG_CAP_HCCPARAMS) & XHCI_REG_CAP_HCCPARAMS1_CSZ));
+#endif
 #endif
 
 #ifdef XHCI_DEBUG
@@ -461,7 +536,12 @@ void CXHCIDevice::DumpStatus (void)
 	m_pMMIO->DumpStatus ();
 
 #if RASPPI == 4 && !defined (USE_XHCI_INTERNAL)
-	m_PCIeHostBridge.DumpStatus (XHCI_PCIE_SLOT, XHCI_PCIE_FUNC);
+#ifdef XHCI_AUTO_SELECT
+	if (!XHCIInternal)
+#endif
+	{
+		m_PCIeHostBridge.DumpStatus (XHCI_PCIE_SLOT, XHCI_PCIE_FUNC);
+	}
 #endif
 
 	if (m_bOwnSharedMemAllocator)

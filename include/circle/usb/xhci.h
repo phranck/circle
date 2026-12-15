@@ -36,7 +36,10 @@
 //
 // Macros
 //
-#ifdef USE_XHCI_INTERNAL
+#ifdef XHCI_AUTO_SELECT
+	#define XHCI_TO_DMA(ptr)	((u64) (uintptr) (ptr) | (XHCIInternal ? 0 : \
+					 CBcmPCIeHostBridge::GetDMAAddress (PCIE_BUS_XHCI)))
+#elif defined (USE_XHCI_INTERNAL)
 	#define XHCI_TO_DMA(ptr)	((u64) (uintptr) (ptr))
 #else
 	#define XHCI_TO_DMA(ptr)	((u64) (uintptr) (ptr) \
@@ -493,15 +496,19 @@ ASSERT_STATIC (sizeof (TXHCIEndpointContext) == 0x40);
 ASSERT_STATIC (sizeof (TXHCIEndpointContext) == 0x20);
 #endif
 
+#define XHCI_MAX_ENDPOINTS		31
 struct TXHCIDeviceContext
 {
+#ifdef XHCI_AUTO_SELECT
+	u8 Data[64 * (1 + XHCI_MAX_ENDPOINTS)];
+#else
 	TXHCISlotContext		Slot;
-#define XHCI_MAX_ENDPOINTS		31
 	TXHCIEndpointContext		Endpoint[XHCI_MAX_ENDPOINTS];
+#endif
 }
 PACKED;
 
-#if XHCI_CONTEXT_SIZE == 64
+#if XHCI_CONTEXT_SIZE == 64 || defined (XHCI_AUTO_SELECT)
 ASSERT_STATIC (sizeof (TXHCIDeviceContext) == 0x800);
 #else
 ASSERT_STATIC (sizeof (TXHCIDeviceContext) == 0x400);
@@ -528,11 +535,36 @@ ASSERT_STATIC (sizeof (TXHCIInputControlContext) == 0x20);
 struct TXHCIInputContext
 {
 	TXHCIInputControlContext	Control;
+#ifdef XHCI_AUTO_SELECT
+	// Reserve the larger layout. The controller places the slot one stride
+	// after the input control context, followed by endpoint contexts 1..31.
+	u8 Data[0x840 - sizeof (TXHCIInputControlContext)];
+#else
 	TXHCIDeviceContext		Device;
+#endif
+
+	void CopyDevice (const TXHCIDeviceContext *pDevice)
+	{
+		__builtin_memset (this, 0, sizeof *this);
+		__builtin_memcpy ((u8 *) this + XHCI_CONTEXT_STRIDE, pDevice,
+				  (1 + XHCI_MAX_ENDPOINTS) * XHCI_CONTEXT_STRIDE);
+	}
+
+	TXHCISlotContext &GetSlot (void)
+	{
+		return *(TXHCISlotContext *) ((u8 *) this + XHCI_CONTEXT_STRIDE);
+	}
+
+	TXHCIEndpointContext *GetEndpoint (u8 uchEndpointID)
+	{
+		assert (XHCI_IS_ENDPOINTID (uchEndpointID));
+		return (TXHCIEndpointContext *) ((u8 *) this
+						 + (1 + uchEndpointID) * XHCI_CONTEXT_STRIDE);
+	}
 }
 PACKED;
 
-#if XHCI_CONTEXT_SIZE == 64
+#if XHCI_CONTEXT_SIZE == 64 || defined (XHCI_AUTO_SELECT)
 ASSERT_STATIC (sizeof (TXHCIInputContext) == 0x840);
 #else
 ASSERT_STATIC (sizeof (TXHCIInputContext) == 0x420);

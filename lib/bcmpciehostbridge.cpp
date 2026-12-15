@@ -321,9 +321,27 @@ CBcmPCIeHostBridge::~CBcmPCIeHostBridge (void)
 	m_pInterrupt = 0;
 }
 
-boolean CBcmPCIeHostBridge::Initialize (void)
+static const int NoLink = -2;
+
+boolean CBcmPCIeHostBridge::Initialize (boolean *pNoLink)
 {
+	if (pNoLink)
+	{
+		*pNoLink = FALSE;
+	}
+
 	int ret = pcie_probe();
+	if (ret == NoLink)
+	{
+		if (pNoLink)
+		{
+			*pNoLink = TRUE;
+			return FALSE;
+		}
+
+		CLogger::Get ()->Write (FromPCIeHost, LogError, "Link down");
+		ret = -1;
+	}
 	if (ret)
 	{
 		CLogger::Get ()->Write (FromPCIeHost, LogError,
@@ -342,6 +360,25 @@ boolean CBcmPCIeHostBridge::Initialize (void)
 	}
 
 	return TRUE;
+}
+
+boolean CBcmPCIeHostBridge::ReadEndpoint (u32 *pID, u32 *pClassCode, u8 *pHeader)
+{
+	if (!pcie_link_up ())
+	{
+		return FALSE;
+	}
+
+	uintptr conf = pcie_map_conf (PCI_BUS (1), PCI_DEVFN (0, 0), 0);
+	*pID = read32 (conf + PCI_VENDOR_ID);
+	*pClassCode = read32 (conf + PCI_CLASS_REVISION) >> 8;
+	*pHeader = read8 (conf + PCI_HEADER_TYPE);
+
+	// Vendor 1 is the Configuration Request Retry Status response.
+	u16 usVendor = (u16) *pID;
+	return    usVendor > 1 && usVendor != 0xFFFF
+	       && *pClassCode != 0xFFFFFF && *pHeader != 0xFF
+	       && pcie_link_up ();
 }
 
 boolean CBcmPCIeHostBridge::EnableDevice (u32 nClassCode, unsigned nSlot, unsigned nFunc)
@@ -655,6 +692,15 @@ int CBcmPCIeHostBridge::pcie_setup(void)
 		msleep(i + j > limit ? limit - j : i);
 
 	if (!pcie_link_up()) {
+#if RASPPI == 4
+		// A partial link or a misconfigured root complex is not an empty bus.
+		u32 status = bcm_readl(m_base + PCIE_MISC_PCIE_STATUS);
+		if (   pcie_rc_mode()
+		    && !(status & (  PCIE_MISC_PCIE_STATUS_PCIE_DL_ACTIVE_MASK
+				   | PCIE_MISC_PCIE_STATUS_PCIE_PHYLINKUP_MASK)))
+			return NoLink;
+#endif
+
 		CLogger::Get ()->Write (FromPCIeHost, LogError, "Link down");
 		return -1;
 	}

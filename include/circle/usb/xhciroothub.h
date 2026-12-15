@@ -48,7 +48,7 @@ private:
 	unsigned	 m_nPorts;
 	CXHCIDevice	*m_pXHCIDevice;
 
-	CXHCIRootPort	*m_pRootPort[XHCI_CONFIG_MAX_PORTS];
+	CXHCIRootPort	*m_pRootPort[XHCI_PORT_CAPACITY];
 };
 
 #endif
